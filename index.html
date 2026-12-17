@@ -1,119 +1,36 @@
-<script>
-  const AI_WORKER_URL = 'https://ivan-dashboard-ai.ivanlow1.workers.dev';
-
-  function buildFullDashboardSnapshot() {
-    const causeway = typeof buildCausewayContextSnapshot === 'function' ? buildCausewayContextSnapshot() : null;
-    const stopObj = (typeof getBusStopByCode === 'function' && typeof selectedBusStopCode !== 'undefined')
-      ? getBusStopByCode(selectedBusStopCode)
-      : null;
-    const flight = typeof getCurrentMonitoredFlight === 'function' ? getCurrentMonitoredFlight() : null;
-    const busText = (document.getElementById('bus-arrivals-list')?.innerText || '').replace(/\s+/g, ' ').trim();
-
-    return {
-      timestamp: typeof formatCurrentSgtTime === 'function' ? formatCurrentSgtTime() : new Date().toISOString(),
-      weather: {
-        location: (typeof currentLocation !== 'undefined' && currentLocation?.fullName) || document.getElementById('weather-location-name')?.textContent?.trim() || 'Singapore',
-        temp: document.getElementById('weather-temp')?.textContent?.trim(),
-        feelsLike: document.getElementById('weather-feels')?.textContent?.trim(),
-        condition: document.getElementById('weather-condition')?.textContent?.trim(),
-        humidity: document.getElementById('weather-humidity')?.textContent?.trim(),
-        wind: document.getElementById('weather-wind')?.textContent?.trim(),
-        uv: document.getElementById('weather-uv')?.textContent?.trim(),
-      },
-      causewayAndSecondLink: causeway ? {
-        isPeakWindow: causeway.isPeak,
-        modeFilter: causeway.modeLabel,
-        woodlands: causeway.times?.wl,
-        tuasSecondLink: causeway.times?.tuas,
-        recommendedSgToJb: causeway.sgToJbBest,
-        recommendedJbToSg: causeway.jbToSgBest,
-      } : { note: 'Snapshot unavailable' },
-      fuelCheck: {
-        status: causeway?.fuelPill || document.getElementById('fuel-check-pill')?.textContent?.trim(),
-        latestAlert: causeway?.fuelNote || document.getElementById('tg-feed-preview')?.textContent?.trim(),
-      },
-      sgBus: {
-        selectedStop: stopObj ? `${stopObj.code} ${stopObj.name}` : (typeof selectedBusStopCode !== 'undefined' ? selectedBusStopCode : 'Default'),
-        selectedService: typeof selectedBusServiceFilter !== 'undefined' ? selectedBusServiceFilter : 'All',
-        arrivalsSummary: busText.slice(0, 300),
-      },
-      flightMonitor: {
-        activeFlight: flight,
-        liveStatus: typeof liveTrackerState !== 'undefined' ? liveTrackerState.status : 'Ready',
-        destinationWeather: {
-          title: document.getElementById('dest-weather-title')?.textContent?.trim(),
-          temp: document.getElementById('dest-weather-temp')?.textContent?.trim(),
-          condition: document.getElementById('dest-weather-cond')?.textContent?.trim(),
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ivan Low Control Center</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
         },
       },
-      fxRates: typeof fxRates !== 'undefined' ? {
-        USD_to_SGD: fxRates.USD_to_SGD,
-        SGD_to_MYR: fxRates.SGD_to_MYR,
-        SGD_to_TWD: fxRates.SGD_to_TWD,
-      } : {},
-      tripChecklist: (typeof commuterNotes !== 'undefined' && Array.isArray(commuterNotes))
-        ? commuterNotes.slice(0, 8).map(n => ({ text: n.text, done: n.done }))
-        : [],
     };
-  }
+  </script>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 min-h-screen antialiased">
 
-  function simpleFormatAiReply(text) {
-    const escaped = String(text || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-    return escaped
-      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-      .replace(/\n/g, '<br>');
-  }
-
-  async function askGlobalAi(presetQuestion = '') {
-    const input = document.getElementById('global-ai-input');
-    const btn = document.getElementById('global-ai-send-btn');
-    const wrap = document.getElementById('global-ai-response-wrap');
-    const outEl = document.getElementById('global-ai-response-text');
-    const badgeEl = document.getElementById('global-ai-badge');
-
-    const question = (presetQuestion || input?.value || '').trim();
-    if (!question) return;
-    if (presetQuestion && input) input.value = presetQuestion;
-
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'Thinking...';
-    }
-    if (wrap) wrap.classList.remove('hidden');
-    if (outEl) outEl.innerHTML = '<span class="text-slate-400">Correlating all 7 dashboard widgets...</span>';
-
-    const snapshot = buildFullDashboardSnapshot();
-
-    try {
-      const res = await fetch(AI_WORKER_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question, dashboardSnapshot: snapshot }),
-      });
-      if (!res.ok) throw new Error(`Worker HTTP ${res.status}`);
-      const data = await res.json();
-      if (!data.answer) throw new Error('Empty answer');
-
-      const formatter = typeof formatCausewayAgentMarkdown === 'function' ? formatCausewayAgentMarkdown : simpleFormatAiReply;
-      if (outEl) outEl.innerHTML = formatter(data.answer);
-      if (badgeEl) badgeEl.textContent = 'Gemini AI Live';
-    } catch (err) {
-      if (outEl) {
-        outEl.innerHTML = `
-          <div class="font-bold text-amber-600 dark:text-amber-400 mb-1">Worker Fallback (${err.message})</div>
-          <p><strong>Weather:</strong> ${snapshot.weather.location} — ${snapshot.weather.temp || '--'}, ${snapshot.weather.condition || '--'}.</p>
-          <p><strong>Fuel:</strong> ${snapshot.fuelCheck.status || '--'} — ${snapshot.fuelCheck.latestAlert || ''}</p>
-        `;
-      }
-      if (badgeEl) badgeEl.textContent = 'Local Context';
-    } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = 'Ask AI';
-      }
-    }
-  }
-</script>
+  <header class="sticky top-0 z-30 backdrop-blur-xl bg-white/80 dark:bg-slate-950/80 border-b border-slate-200/80 dark:border-slate-800/80">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-sky-500 flex items-center justify-center text-white shrink-0">
+          <i data-lucide="compass" class="w-5 h-5"></i>
+        </div>
+        <div class="min-w-0">
+          <h1 class="text-base sm:text-lg font-extrabold tracking-tight truncate">Ivan Low Control Center</h1>
+          <p class="text-xs text
