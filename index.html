@@ -1,71 +1,119 @@
-<!DOCTYPE html>
-<html lang="en" class="dark">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ivan Low Control Center</title>
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Google Fonts: Inter & JetBrains Mono -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
-  <!-- Lucide Icons CDN -->
-  <script src="https://unpkg.com/lucide@latest"></script>
-  <!-- Leaflet Map CSS & JS for Real World Map View -->
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  const AI_WORKER_URL = 'https://ivan-dashboard-ai.ivanlow1.workers.dev';
 
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', 'system-ui', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace'],
-          },
-          colors: {
-            brand: {
-              50: '#eef2ff',
-              100: '#e0e7ff',
-              500: '#6366f1',
-              600: '#4f46e5',
-              700: '#4338ca',
-            }
-          }
-        }
-      }
+  function buildFullDashboardSnapshot() {
+    const causeway = typeof buildCausewayContextSnapshot === 'function' ? buildCausewayContextSnapshot() : null;
+    const stopObj = (typeof getBusStopByCode === 'function' && typeof selectedBusStopCode !== 'undefined')
+      ? getBusStopByCode(selectedBusStopCode)
+      : null;
+    const flight = typeof getCurrentMonitoredFlight === 'function' ? getCurrentMonitoredFlight() : null;
+    const busText = (document.getElementById('bus-arrivals-list')?.innerText || '').replace(/\s+/g, ' ').trim();
+
+    return {
+      timestamp: typeof formatCurrentSgtTime === 'function' ? formatCurrentSgtTime() : new Date().toISOString(),
+      weather: {
+        location: (typeof currentLocation !== 'undefined' && currentLocation?.fullName) || document.getElementById('weather-location-name')?.textContent?.trim() || 'Singapore',
+        temp: document.getElementById('weather-temp')?.textContent?.trim(),
+        feelsLike: document.getElementById('weather-feels')?.textContent?.trim(),
+        condition: document.getElementById('weather-condition')?.textContent?.trim(),
+        humidity: document.getElementById('weather-humidity')?.textContent?.trim(),
+        wind: document.getElementById('weather-wind')?.textContent?.trim(),
+        uv: document.getElementById('weather-uv')?.textContent?.trim(),
+      },
+      causewayAndSecondLink: causeway ? {
+        isPeakWindow: causeway.isPeak,
+        modeFilter: causeway.modeLabel,
+        woodlands: causeway.times?.wl,
+        tuasSecondLink: causeway.times?.tuas,
+        recommendedSgToJb: causeway.sgToJbBest,
+        recommendedJbToSg: causeway.jbToSgBest,
+      } : { note: 'Snapshot unavailable' },
+      fuelCheck: {
+        status: causeway?.fuelPill || document.getElementById('fuel-check-pill')?.textContent?.trim(),
+        latestAlert: causeway?.fuelNote || document.getElementById('tg-feed-preview')?.textContent?.trim(),
+      },
+      sgBus: {
+        selectedStop: stopObj ? `${stopObj.code} ${stopObj.name}` : (typeof selectedBusStopCode !== 'undefined' ? selectedBusStopCode : 'Default'),
+        selectedService: typeof selectedBusServiceFilter !== 'undefined' ? selectedBusServiceFilter : 'All',
+        arrivalsSummary: busText.slice(0, 300),
+      },
+      flightMonitor: {
+        activeFlight: flight,
+        liveStatus: typeof liveTrackerState !== 'undefined' ? liveTrackerState.status : 'Ready',
+        destinationWeather: {
+          title: document.getElementById('dest-weather-title')?.textContent?.trim(),
+          temp: document.getElementById('dest-weather-temp')?.textContent?.trim(),
+          condition: document.getElementById('dest-weather-cond')?.textContent?.trim(),
+        },
+      },
+      fxRates: typeof fxRates !== 'undefined' ? {
+        USD_to_SGD: fxRates.USD_to_SGD,
+        SGD_to_MYR: fxRates.SGD_to_MYR,
+        SGD_to_TWD: fxRates.SGD_to_TWD,
+      } : {},
+      tripChecklist: (typeof commuterNotes !== 'undefined' && Array.isArray(commuterNotes))
+        ? commuterNotes.slice(0, 8).map(n => ({ text: n.text, done: n.done }))
+        : [],
     };
-  </script>
+  }
 
-  <style>
-    body {
-      font-family: 'Inter', sans-serif;
-      transition: background-color 0.25s ease, color 0.25s ease;
+  function simpleFormatAiReply(text) {
+    const escaped = String(text || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    return escaped
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/\n/g, '<br>');
+  }
+
+  async function askGlobalAi(presetQuestion = '') {
+    const input = document.getElementById('global-ai-input');
+    const btn = document.getElementById('global-ai-send-btn');
+    const wrap = document.getElementById('global-ai-response-wrap');
+    const outEl = document.getElementById('global-ai-response-text');
+    const badgeEl = document.getElementById('global-ai-badge');
+
+    const question = (presetQuestion || input?.value || '').trim();
+    if (!question) return;
+    if (presetQuestion && input) input.value = presetQuestion;
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Thinking...';
     }
-    .glass-card {
-      transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+    if (wrap) wrap.classList.remove('hidden');
+    if (outEl) outEl.innerHTML = '<span class="text-slate-400">Correlating all 7 dashboard widgets...</span>';
+
+    const snapshot = buildFullDashboardSnapshot();
+
+    try {
+      const res = await fetch(AI_WORKER_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question, dashboardSnapshot: snapshot }),
+      });
+      if (!res.ok) throw new Error(`Worker HTTP ${res.status}`);
+      const data = await res.json();
+      if (!data.answer) throw new Error('Empty answer');
+
+      const formatter = typeof formatCausewayAgentMarkdown === 'function' ? formatCausewayAgentMarkdown : simpleFormatAiReply;
+      if (outEl) outEl.innerHTML = formatter(data.answer);
+      if (badgeEl) badgeEl.textContent = 'Gemini AI Live';
+    } catch (err) {
+      if (outEl) {
+        outEl.innerHTML = `
+          <div class="font-bold text-amber-600 dark:text-amber-400 mb-1">Worker Fallback (${err.message})</div>
+          <p><strong>Weather:</strong> ${snapshot.weather.location} — ${snapshot.weather.temp || '--'}, ${snapshot.weather.condition || '--'}.</p>
+          <p><strong>Fuel:</strong> ${snapshot.fuelCheck.status || '--'} — ${snapshot.fuelCheck.latestAlert || ''}</p>
+        `;
+      }
+      if (badgeEl) badgeEl.textContent = 'Local Context';
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Ask AI';
+      }
     }
-    .glass-card:hover {
-      transform: translateY(-2px);
-    }
-    .no-scrollbar::-webkit-scrollbar {
-      display: none;
-    }
-    .no-scrollbar {
-      -ms-overflow-style: none;
-      scrollbar-width: none;
-    }
-    @keyframes pulse-dot {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.45; transform: scale(0.85); }
-    }
-    .live-dot {
-      animation: pulse-dot 2s infinite ease-in-out;
-    }
-    .widget-title {
-      font-family: 'Inter', system-ui, sans-serif;
-      font-size: 0.9375rem;
-      font-weight: 700;
-      line-height:
+  }
+</script>
